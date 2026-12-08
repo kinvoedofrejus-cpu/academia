@@ -927,6 +927,9 @@ function lireLicenceStockee(){
 }
 function ecrireLicenceStockee(etat){
   localStorage.setItem(LICENSE_STATE_KEY, JSON.stringify(etat));
+  // Copie de secours dans IndexedDB : si le navigateur vide le localStorage,
+  // la licence est restaurée sans repasser par le serveur.
+  try{ idbSet("licence-v2", etat).catch(()=>{}); }catch(e){}
 }
 
 async function verifierAupresDuServeur(cleLicence, codeAppareil){
@@ -952,8 +955,25 @@ const MESSAGES_ERREUR_LICENCE = {
 };
 
 async function checkStoredLicense(){
+  // Si le navigateur a vidé le localStorage, on restaure code appareil et
+  // licence depuis la copie de secours IndexedDB (évite de redemander
+  // une activation en ligne).
+  try{
+    if(!localStorage.getItem(LICENSE_DEVICE_KEY)){
+      const idSauve = await idbGet("device-id-v1");
+      if(idSauve) localStorage.setItem(LICENSE_DEVICE_KEY, idSauve);
+    }
+    if(!localStorage.getItem(LICENSE_STATE_KEY)){
+      const licSauve = await idbGet("licence-v2");
+      if(licSauve && licSauve.cle) localStorage.setItem(LICENSE_STATE_KEY, JSON.stringify(licSauve));
+    }
+  }catch(e){}
   const deviceId = getOrCreateDeviceId();
   const stocke = lireLicenceStockee();
+  try{
+    await idbSet("device-id-v1", deviceId);
+    if(stocke && stocke.cle) await idbSet("licence-v2", stocke);
+  }catch(e){}
   if(!stocke || !stocke.cle) return {ok:false, deviceId};
 
   // Une fois la licence activée avec succès sur cet appareil, on ne

@@ -1,7 +1,7 @@
 /* Academia — service worker
    Pour publier une mise à jour : changer VERSION ci-dessous.
    Les utilisateurs verront alors « Nouvelle version disponible ». */
-const VERSION = "42";
+const VERSION = "43";
 const CACHE_NAME = "academia-cache-v" + VERSION;
 const PREFIXE_CACHE = "academia-cache-";
 
@@ -56,16 +56,6 @@ function mettreEnCache(requete, reponse) {
   return reponse;
 }
 
-function reseauAvecDelai(requete, delaiMs) {
-  return new Promise((resolve, reject) => {
-    const minuteur = setTimeout(() => reject(new Error("delai")), delaiMs);
-    fetch(requete).then(
-      (r) => { clearTimeout(minuteur); resolve(r); },
-      (e) => { clearTimeout(minuteur); reject(e); }
-    );
-  });
-}
-
 // Ne gère que les GET de la même origine ; jamais les appels vers le
 // serveur central de licences (autre origine, jamais intercepté ici).
 self.addEventListener("fetch", (evenement) => {
@@ -84,19 +74,25 @@ self.addEventListener("fetch", (evenement) => {
     return;
   }
 
-  // Reste (page, manifest, sw...) : réseau d'abord (4 s max), repli sur le cache.
-  evenement.respondWith(
-    reseauAvecDelai(requete, 4000)
+  // Reste (page, manifest...) : CACHE D'ABORD, pour un démarrage immédiat
+  // même sans connexion ou avec un réseau très lent ; le réseau ne sert
+  // qu'à rafraîchir la copie en arrière-plan.
+  evenement.respondWith((async () => {
+    const enCache = await caches.match(requete, { ignoreSearch: true });
+    const reseau = fetch(requete)
       .then((reponse) => mettreEnCache(requete, reponse))
-      .catch(async () => {
-        const enCache = await caches.match(requete, { ignoreSearch: true });
-        if (enCache) return enCache;
-        if (requete.mode === "navigate") {
-          return (await caches.match("./index.html")) ||
-                 (await caches.match("./offline.html")) ||
-                 Response.error();
-        }
-        return Response.error();
-      })
-  );
+      .catch(() => null);
+    if (enCache) {
+      evenement.waitUntil(reseau);
+      return enCache;
+    }
+    const reponse = await reseau;
+    if (reponse) return reponse;
+    if (requete.mode === "navigate") {
+      return (await caches.match("./index.html")) ||
+             (await caches.match("./offline.html")) ||
+             Response.error();
+    }
+    return Response.error();
+  })());
 });
