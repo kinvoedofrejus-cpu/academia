@@ -1035,7 +1035,20 @@ function payTypes(){
 }
 function paymentCategories(){ return payTypes().map(t=>t.nom); }
 function scolDefaultAmount(){ const t=payTypes().find(x=>x.groupe==="scol"); return t && Number(t.montant)>0 ? Number(t.montant) : ""; }
-const PERIODES = ["Trimestre 1","Trimestre 2","Trimestre 3","Semestre 1","Semestre 2"];
+const PERIODES_SOMMATIVES = ["Évaluation sommative 1","Évaluation sommative 2","Évaluation sommative 3"];
+const PERIODES_FORMATIVES = ["Évaluation formative – Octobre","Évaluation formative – Novembre","Évaluation formative – Janvier","Évaluation formative – Avril","Évaluation formative – Mai"];
+const PERIODES_ANCIENNES = ["Trimestre 1","Trimestre 2","Trimestre 3","Semestre 1","Semestre 2"];
+const PERIODES = [...PERIODES_SOMMATIVES, ...PERIODES_FORMATIVES];
+/* Ordre d'affichage d'une période (inconnue = à la fin) */
+function periodeIndex(p){ const i=[...PERIODES,...PERIODES_ANCIENNES].indexOf(p); return i<0?99:i; }
+/* Options du sélecteur de période. Les anciennes périodes (trimestre/semestre) ne s'affichent que si des bulletins les utilisent déjà. */
+function periodeOptionsHTML(selected){
+  const opt = p=>`<option ${p===selected?"selected":""}>${esc(p)}</option>`;
+  const anc = PERIODES_ANCIENNES.filter(p=> p===selected || (db.bulletins||[]).some(b=>b.periode===p));
+  return `<optgroup label="Évaluations sommatives">${PERIODES_SOMMATIVES.map(opt).join("")}</optgroup>`
+    + `<optgroup label="Évaluations formatives">${PERIODES_FORMATIVES.map(opt).join("")}</optgroup>`
+    + (anc.length ? `<optgroup label="Anciennes périodes">${anc.map(opt).join("")}</optgroup>` : "");
+}
 const DISCIPLINES = [
   "Français (Communication Orale)",
   "Français (Compréhension de l'écrit)",
@@ -1708,7 +1721,7 @@ function studentDetailHTML(studentId){
   const fille = student.sexe==='F';
   const pct = bal.due>0 ? Math.max(0,Math.min(100,Math.round(bal.paid*100/bal.due))) : 100;
   const derniers = db.payments.filter(p=>p.studentId===studentId).sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,5);
-  const bulls = db.bulletins.filter(b=>b.studentId===studentId).sort((a,b)=>(b.anneeScolaire+b.periode).localeCompare(a.anneeScolaire+a.periode));
+  const bulls = db.bulletins.filter(b=>b.studentId===studentId).sort((a,b)=> b.anneeScolaire.localeCompare(a.anneeScolaire) || periodeIndex(b.periode)-periodeIndex(a.periode));
   const decs = Object.entries(student.decisions||{}).sort().reverse();
   const payHtml = derniers.map(p=>`<div class="fiche-line"><div><b>${formatFCFA(p.montant)}</b><small>${esc(p.categorie)} · ${formatDate(p.date)} · N° ${String(p.numero).padStart(6,"0")}</small></div><button class="link-btn" data-action="open-receipt" data-id="${p.id}">🖨️ Quittance</button></div>`).join("");
   const bulHtml = bulls.map(b=>{ const m = bulletinMoyenne(b); return `<div class="fiche-line"><div><b>${esc(b.periode)} · ${esc(b.anneeScolaire)}</b><small>Moyenne : <span style="font-weight:800;color:${m===null?"var(--slate-500)":(m>=10?"var(--emerald-700)":"var(--red-600)")};">${m===null?"-":m.toFixed(2)+" / 20"}</span></small></div></div>`; }).join("");
@@ -2414,7 +2427,7 @@ function bulletinTabHTML(){
         <h3 class="title" style="margin:0;">📚 Bulletin — ${esc(student.nom)} ${esc(student.prenom)} (${esc(student.classe)})</h3>
         <div class="row" style="gap:10px;">
           <select onchange="window.__bulPeriode=this.value; render();" style="border:1px solid var(--slate-300);border-radius:10px;padding:7px 10px;">
-            ${PERIODES.map(p=>`<option ${p===periode?"selected":""}>${p}</option>`).join("")}
+            ${periodeOptionsHTML(periode)}
           </select>
           <input value="${esc(annee)}" oninput="window.__bulAnnee=this.value;" onblur="render();" style="border:1px solid var(--slate-300);border-radius:10px;padding:7px 10px;width:110px;">
         </div>
@@ -2564,7 +2577,7 @@ function notesClasseTabHTML(){
           ${classes.map(c=>`<option ${c===classe?"selected":""}>${esc(c)}</option>`).join("")}
         </select>
         <select onchange="window.__bulPeriode=this.value; render();" style="${selStyle}">
-          ${PERIODES.map(p=>`<option ${p===periode?"selected":""}>${p}</option>`).join("")}
+          ${periodeOptionsHTML(periode)}
         </select>
         <input value="${esc(annee)}" oninput="window.__bulAnnee=this.value;" onblur="render();" style="${selStyle}width:110px;">
       </div>
@@ -2678,6 +2691,34 @@ function delPayType(i){
   if(!t || t.groupe==="scol") return;
   l.splice(i,1);
   db.meta.paymentTypes=l; saveDB(); showToast("Type de paiement supprimé"); render();
+}
+function convertPeriodesCardHTML(){
+  const used = PERIODES_ANCIENNES.map(p=>({p, n:(db.bulletins||[]).filter(b=>b.periode===p).length})).filter(x=>x.n>0);
+  if(!used.length) return "";
+  const defaults = {"Trimestre 1":"Évaluation sommative 1","Trimestre 2":"Évaluation sommative 2","Trimestre 3":"Évaluation sommative 3","Semestre 1":"Évaluation sommative 1","Semestre 2":"Évaluation sommative 2"};
+  const targets = [...PERIODES_SOMMATIVES,...PERIODES_FORMATIVES];
+  const selS = "border:1px solid var(--slate-300);border-radius:10px;padding:7px 10px;width:100%;";
+  return `<div class="card p5">
+      <h3 class="title">🔄 Convertir les anciennes périodes</h3>
+      <p class="muted" style="margin-bottom:12px;">Choisissez la nouvelle période pour chaque ancienne. Les bulletins existants sont déplacés (notes et appréciations conservées). Si un élève a déjà un bulletin pour la nouvelle période, son ancien bulletin n'est pas touché. Pensez à exporter une sauvegarde avant.</p>
+      <div class="grid2">${used.map((x,i)=>field(x.p+" ("+x.n+" bulletin"+(x.n>1?"s":"")+")", `<select id="convper-${i}" data-old="${esc(x.p)}" style="${selS}"><option value="">— Ne pas changer —</option>${targets.map(t=>`<option ${t===defaults[x.p]?"selected":""}>${esc(t)}</option>`).join("")}</select>`)).join("")}</div>
+      <button class="btn btn-navy" style="margin-top:14px;" data-action="convert-periodes" type="button">🔄 Convertir</button>
+    </div>`;
+}
+function convertPeriodes(){
+  const choix = [...document.querySelectorAll('select[id^="convper-"]')].map(el=>({old:el.dataset.old, nw:el.value})).filter(c=>c.nw);
+  if(!choix.length){ showToast("Aucune conversion choisie","error"); return; }
+  if(!confirm("Convertir les bulletins : "+choix.map(c=>c.old+" → "+c.nw).join(" ; ")+" ?")) return;
+  let ok=0, ignores=0;
+  choix.forEach(c=>{
+    db.bulletins.filter(b=>b.periode===c.old).forEach(b=>{
+      const conflit = db.bulletins.some(o=>o!==b && o.studentId===b.studentId && o.anneeScolaire===b.anneeScolaire && o.periode===c.nw);
+      if(conflit){ ignores++; } else { b.periode = c.nw; ok++; }
+    });
+  });
+  saveDB();
+  showToast(ok+" bulletin"+(ok>1?"s":"")+" converti"+(ok>1?"s":"")+(ignores? " · "+ignores+" ignoré"+(ignores>1?"s":"")+" (déjà existant)":""));
+  render();
 }
 function saveCoefs(){
   const coefs = {};
@@ -3266,6 +3307,8 @@ function settingsHTML(){
       <p class="muted" style="margin-top:12px;font-size:12px;">Le fichier contient toutes les données de l'école, y compris les codes d'accès : gardez-le en lieu sûr. La restauration remplace les données actuelles de cet appareil.</p>
     </div>
 
+${convertPeriodesCardHTML()}
+
     <div class="card p5">
       <h3 class="title">⚖️ Coefficients des disciplines</h3>
       <p class="muted" style="margin-bottom:12px;">La moyenne du bulletin est pondérée : chaque note est multipliée par le coefficient de sa discipline. Laissez 1 partout pour une moyenne simple.</p>
@@ -3510,7 +3553,7 @@ function reportViewHTML(type){
         ${type==="decisions" ? `<option value="" ${cur===""?"selected":""}>Toutes les classes</option>` : ""}
         ${classes.map(c=>`<option value="${esc(c)}" ${c===cur?"selected":""}>${esc(c)}</option>`).join("")}
       </select>
-      ${type==="resultats" ? `<select onchange="window.__bulPeriode=this.value; render();" style="${selS}">${PERIODES.map(pp=>`<option ${pp===ncPeriode()?"selected":""}>${pp}</option>`).join("")}</select>` : ""}
+      ${type==="resultats" ? `<select onchange="window.__bulPeriode=this.value; render();" style="${selS}">${periodeOptionsHTML(ncPeriode())}</select>` : ""}
       <input value="${esc(ncAnnee())}" oninput="window.__bulAnnee=this.value;" onblur="render();" style="${selS}width:110px;">
     </div>`;
   }
@@ -4163,6 +4206,7 @@ function onAppClickCore(e){
     case "nc-save": saveNotesClasse(); break;
     case "open-bulletins-lot": secScreen={type:"bulletins-lot", classe:key}; render(); break;
     case "save-coefs": saveCoefs(); break;
+    case "convert-periodes": convertPeriodes(); break;
     case "save-ptypes": savePayTypes(); break;
     case "add-ptype": addPayType(); break;
     case "del-ptype": delPayType(Number(id)); break;
